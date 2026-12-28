@@ -1,0 +1,14 @@
+{
+  "name": "@oxums/foam",
+  "version": "0.0.0",
+  "description": "Fast, predictable Expo projects for Android and web: create, add libraries, run, build, CI.",
+  "license": "MIT",
+  "keywords": ["expo", "react-native", "android", "build", "cli"],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/oxums/foam.git"
+  },
+  "bin": {
+    "foam": "foam.js"
+  }
+}

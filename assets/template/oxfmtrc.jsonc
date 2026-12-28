@@ -1,0 +1,6 @@
+{
+  "$schema": "./node_modules/oxfmt/configuration_schema.json",
+  "singleQuote": true,
+  // Package managers and the Expo CLI rewrite these in their own style.
+  "ignorePatterns": ["package.json", "app.json", "tsconfig.json", "AGENTS.md"]
+}

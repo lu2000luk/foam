@@ -1,0 +1,257 @@
+name: {{name}}
+
+on:
+  push:
+    branches: [{{branch}}]
+#if paths
+    paths: {{paths}}
+#end
+  pull_request:
+#if paths
+    paths: {{paths}}
+#end
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# A newer push to the same branch or pull request replaces the run before it.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+    working-directory: {{dir}}
+
+env:
+  # Every CPU architecture compiles all C++ again, the main cost of a build. These two cover phones and are what
+  # the Play Store needs. x86 and x86_64 are mostly for emulators.
+  ABIS: arm64-v8a,armeabi-v7a
+#if cache
+  # Limit in MB for what foam keeps. Libraries add about 1 GB. GitHub keeps 10 GB of caches per repository, so about
+  # three of these, and deletes what was not used for 7 days.
+  FOAM_CACHE_MB: 2000
+#end
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+#if secrets
+      # Checked first, so that a missing secret does not surface after a long build.
+      - name: Check the secrets
+        id: secrets
+        env:
+#if release
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+#end
+#if s3
+          S3_ACCESS_KEY_ID: ${{ secrets.S3_ACCESS_KEY_ID }}
+          S3_SECRET_ACCESS_KEY: ${{ secrets.S3_SECRET_ACCESS_KEY }}
+#end
+        run: |
+          missing=()
+          for name in {{secrets}}; do
+            [ -n "${!name}" ] || missing+=("$name")
+          done
+          if [ ${#missing[@]} -eq 0 ]; then
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          elif [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+            echo "::notice::This pull request has no access to the secrets, so {{without_secrets}}."
+          else
+            echo "::error::Add these repository secrets and run this again: ${missing[*]}"
+            exit 1
+          fi
+
+#end
+      # Outside the project, so that its npm settings and lockfile do not matter here.
+      - name: Install foam
+        working-directory: ${{ runner.temp }}
+        run: |
+          npm install --prefix foam --no-audit --no-fund @oxums/foam@{{version}}
+          echo "$RUNNER_TEMP/foam/node_modules/.bin" >> "$GITHUB_PATH"
+
+#if pnpm
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          {{pm_version}}
+
+#end
+#if bun
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          {{pm_version}}
+
+#end
+#if corepack
+      - name: Enable the Yarn version from package.json
+        run: corepack enable
+
+#end
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          {{node}}
+#if js_cache
+          cache: {{pm}}
+          cache-dependency-path: {{lockfile}}
+#end
+#if !js_cache
+          package-manager-cache: false
+#end
+
+      - name: Install dependencies
+        working-directory: {{install_dir}}
+        run: {{install}}
+
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - name: Free disk space if it is low
+        run: |
+          free=$(df --output=avail --block-size=1G . | tail -n 1)
+          echo "$free GB free"
+          if [ "$free" -lt 20 ]; then
+            sudo rm -rf /usr/share/dotnet /usr/share/swift /usr/local/.ghcup /opt/hostedtoolcache/CodeQL
+          fi
+
+#if cache
+      # The finished app without its JavaScript, compiled C++, Gradle's build cache and downloads, and Gradle itself.
+      # The key follows what native code depends on, so commits that only touch JavaScript store nothing new.
+      # Without an exact match the latest cache is used, and only what differs is compiled.
+      - name: Restore the native cache
+        id: cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.foam/cache
+            ~/.gradle/caches/modules-2
+            ~/.gradle/caches/*/transforms
+            ~/.gradle/wrapper
+          key: {{id}}-sdk{{sdk}}-${{ hashFiles({{native_files}}) }}
+          restore-keys: {{id}}-sdk{{sdk}}-
+
+#end
+#if release
+      - name: Install the signing key
+        if: steps.secrets.outputs.ready == 'true'
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+        run: |
+          umask 077
+          keystore="$RUNNER_TEMP/upload.keystore"
+          base64 --decode --ignore-garbage <<< "$ANDROID_KEYSTORE_BASE64" > "$keystore"
+          if ! keytool -list -keystore "$keystore" -storepass:env ANDROID_KEYSTORE_PASSWORD -alias "$ANDROID_KEY_ALIAS"; then
+            echo "::error::The keystore does not open with ANDROID_KEYSTORE_PASSWORD, or has no key named like ANDROID_KEY_ALIAS"
+            exit 1
+          fi
+          echo "ANDROID_KEYSTORE_PATH=$keystore" >> "$GITHUB_ENV"
+
+#end
+      - name: Build
+        id: build
+        timeout-minutes: 75
+#if build_env
+        env:
+#end
+#if release
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+#end
+#if sentry
+          # Without the secret the app is built, but Sentry cannot show readable stack traces.
+          SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}
+          SENTRY_DISABLE_AUTO_UPLOAD: ${{ secrets.SENTRY_AUTH_TOKEN == '' }}
+#end
+        # Everything after -- goes to Gradle, for example: -- --info
+        run: foam build {{what}} release --ci --abi "$ABIS" --out "$RUNNER_TEMP/out"
+
+#if cache
+      # Also after a failed, cancelled or timed out build, so that the next run continues where it stopped.
+      # Such a cache is named after the C++ in it: failing again without compiling more does not store it twice.
+      - name: Name the native cache
+        id: save
+        if: always() && steps.build.outcome != 'skipped' && steps.cache.outputs.cache-hit != 'true'
+        env:
+          KEY: ${{ steps.cache.outputs.cache-primary-key }}
+          OUTCOME: ${{ steps.build.outcome }}
+        run: |
+          if [ "$OUTCOME" != success ]; then
+            compiled=$(find ~/.foam/cache/native -name '*.zip' -printf '%f\n' 2> /dev/null | sort | sha256sum | cut -c 1-16) || exit 0
+            KEY="$KEY-partial-$compiled"
+          fi
+          echo "key=$KEY" >> "$GITHUB_OUTPUT"
+
+      - name: Save the native cache
+        if: always() && steps.save.outputs.key
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.foam/cache
+            ~/.gradle/caches/modules-2
+            ~/.gradle/caches/*/transforms
+            ~/.gradle/wrapper
+          key: ${{ steps.save.outputs.key }}
+
+#end
+#if artifacts
+#if apk
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          path: ${{ runner.temp }}/out/*.apk
+          archive: false
+          if-no-files-found: error
+          # Private repositories on the free plan can store 500 MB.
+          retention-days: 7
+
+#end
+#if aab
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          path: ${{ runner.temp }}/out/*.aab
+          archive: false
+          if-no-files-found: error
+          # Private repositories on the free plan can store 500 MB.
+          retention-days: 7
+
+#end
+#end
+#if s3
+      # The default branch replaces latest.apk. Pull requests and other branches get a file of their own.
+      - name: Upload to the bucket
+        if: steps.secrets.outputs.ready == 'true'
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.S3_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.S3_SECRET_ACCESS_KEY }}
+          AWS_DEFAULT_REGION: {{s3_region}}
+#if s3_endpoint
+          AWS_ENDPOINT_URL: {{s3_endpoint}}
+          # Not every S3-compatible storage knows the checksums that newer AWS tools add.
+          AWS_REQUEST_CHECKSUM_CALCULATION: when_required
+          AWS_RESPONSE_CHECKSUM_VALIDATION: when_required
+#end
+          TARGET: {{s3_target}}
+          NAME: ${{ github.event.number && format('pr-{0}', github.event.number) || github.ref_name == github.event.repository.default_branch && 'latest' || github.ref_name }}
+        run: |
+          for file in "$RUNNER_TEMP"/out/*; do
+            type=application/octet-stream
+            [[ $file != *.apk ]] || type=application/vnd.android.package-archive
+            url="$TARGET/${NAME//\//-}.${file##*.}"
+            aws s3 cp "$file" "$url" --content-type "$type" --only-show-errors
+            echo "Uploaded to \`$url\`" >> "$GITHUB_STEP_SUMMARY"
+          done
+#end
