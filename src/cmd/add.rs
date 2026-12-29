@@ -279,7 +279,7 @@ pub fn add(project: &Project, names: &[String]) -> Result<()> {
     s.todo.iter().for_each(|t| ui::warn(t));
     s.tips.iter().collect::<BTreeSet<_>>().iter().for_each(|t| ui::info(t));
     if s.native {
-        ui::info("Native code changed, so the next `foam dev` or `foam build` rebuilds the native app");
+        ui::info("Native code changed, so the next `foam build` rebuilds the native app");
     }
     Ok(())
 }
@@ -305,7 +305,7 @@ fn installed(project: &Project, spec: &str) -> bool {
 }
 
 /// Whether Android has to compile something from this package.
-fn has_android(dir: &Path) -> bool {
+pub fn has_android(dir: &Path) -> bool {
     match read_json(&dir.join("expo-module.config.json")) {
         Ok(c) => c["platforms"].as_array().is_some_and(|p| p.iter().any(|p| p == "android")),
         Err(_) => dir.join("android").is_dir(),

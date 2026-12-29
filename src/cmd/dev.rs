@@ -1,6 +1,6 @@
 //! `foam dev`: pick a target, start Expo on a cache that survives, and bundle before the app asks for it.
 use crate::android::{self, Device};
-use crate::project::{Project, foam_home};
+use crate::project::{Project, foam_home, read_json};
 use crate::ui::{self, Item, elapsed};
 use crate::{cmd, proc};
 use anyhow::{Context, Result, bail};
@@ -24,13 +24,16 @@ pub struct Args {
     /// Open the app in the browser
     #[arg(long, conflicts_with_all = ["go", "device", "server"])]
     web: bool,
-    /// Use Expo Go instead of a debug build of the app
+    /// Use Expo Go, also when a library seems to be missing from it
     #[arg(long)]
     go: bool,
+    /// Use a debug build of the app instead of Expo Go
+    #[arg(long, conflicts_with_all = ["go", "web"])]
+    build: bool,
     /// Device or emulator to use, by its serial in `adb devices`
     #[arg(long, value_name = "SERIAL", conflicts_with = "server")]
     device: Option<String>,
-    /// Only start the server and show the QR code for a debug build, or with --go for Expo Go
+    /// Only start the server and show its QR code
     #[arg(long)]
     server: bool,
     /// Port for the dev server (default: the first free one from 8081)
@@ -53,7 +56,14 @@ pub fn run(mut args: Args) -> Result<()> {
     if cfg!(windows) && let Some(expo) = project.node_module("expo") {
         spawn(move || read_ahead(&expo.with_file_name("")));
     }
-    let target = pick(&project, &mut args)?;
+    if !args.go && !args.build && !args.web {
+        let missing = missing_in_expo_go(&project);
+        if let Some(name) = &missing {
+            ui::info(&format!("Expo Go does not contain {name}, so this is a debug build of the app. `foam dev --go` tries Expo Go anyway"));
+        }
+        args.go = missing.is_none();
+    }
+    let target = pick(&args)?;
     let app = match &target {
         Target::Device(d) if !args.go => Some(App::read(cmd::build::dev_apk(&project, &d.abi)?)?),
         _ => None,
@@ -70,6 +80,9 @@ pub fn run(mut args: Args) -> Result<()> {
     }
 
     let mut expo = expo_start(&project, port)?;
+    if cfg!(windows) && matches!(target, Target::Server) {
+        open_firewall(Path::new(expo.get_program()))?;
+    }
     if args.clear {
         expo.arg("--clear");
     }
@@ -107,7 +120,15 @@ pub fn run(mut args: Args) -> Result<()> {
     Ok(())
 }
 
-fn pick(project: &Project, args: &mut Args) -> Result<Target> {
+/// The first library with native code that is not in Expo Go. The ones Expo picks versions for are.
+/// shortcut: that list also has a few that are not, like react-native-bootsplash. Name them here when somebody runs into it.
+fn missing_in_expo_go(project: &Project) -> Option<String> {
+    let known = read_json(&project.node_module("expo")?.join("bundledNativeModules.json")).ok()?;
+    let mut names = project.pkg["dependencies"].as_object()?.keys().filter(|n| *n != "expo" && known.get(n.as_str()).is_none());
+    names.find(|n| project.node_module(n).is_some_and(|dir| cmd::add::has_android(&dir))).cloned()
+}
+
+fn pick(args: &Args) -> Result<Target> {
     if args.web {
         return Ok(Target::Web);
     }
@@ -131,16 +152,11 @@ fn pick(project: &Project, args: &mut Args) -> Result<Target> {
         return found.map(Target::Device).with_context(|| format!("{serial} is not connected. Ready devices: {}", if known.is_empty() { "none" } else { &known }));
     }
     match devices.len() {
-        0 if args.go => Ok(Target::Server),
         0 => {
-            let mut items = vec![Item::new("web", "open the app in the browser"), Item::new("Expo Go", "show a QR code for the Expo Go app")];
-            if project.has("expo-dev-client") {
-                items.push(Item::new("debug build", "show a QR code for a phone with `foam build apk debug`"));
-            }
-            let default = usize::from(!project.has("react-native-web"));
-            let chosen = ui::select("No device is connected. What should foam start?", &items, default)?;
-            args.go = chosen == 1;
-            Ok(if chosen == 0 { Target::Web } else { Target::Server })
+            let phone = if args.go { "show a QR code for the Expo Go app" } else { "show a QR code for a phone with `foam build apk debug`" };
+            let items = [Item::new("phone", phone), Item::new("web", "open the app in the browser")];
+            let chosen = ui::select("No device is connected. What should foam start?", &items, 0)?;
+            Ok(if chosen == 0 { Target::Server } else { Target::Web })
         }
         1 => Ok(Target::Device(devices.remove(0))),
         _ => {
@@ -158,10 +174,10 @@ fn not_ready(adb_devices: &str) -> Vec<(String, String)> {
 
 fn free_port(wanted: Option<u16>) -> Result<u16> {
     let taken = |r: std::io::Result<TcpListener>| r.is_err_and(|e| matches!(e.kind(), ErrorKind::AddrInUse | ErrorKind::PermissionDenied));
-    // All three, because Windows lets a program share a port that another one holds on a different address.
-    let free = |p: u16| {
-        !taken(TcpListener::bind((Ipv6Addr::UNSPECIFIED, p))) && !taken(TcpListener::bind((Ipv4Addr::UNSPECIFIED, p))) && !taken(TcpListener::bind((Ipv4Addr::LOCALHOST, p)))
-    };
+    // Windows lets a program share a port that another one holds on all addresses, so also see whether somebody answers.
+    // Trying all addresses here instead makes Windows Firewall ask about foam.
+    let answers = |p: u16| TcpStream::connect_timeout(&(Ipv4Addr::LOCALHOST, p).into(), Duration::from_millis(100)).is_ok();
+    let free = |p: u16| !answers(p) && !taken(TcpListener::bind((Ipv4Addr::LOCALHOST, p))) && !taken(TcpListener::bind((Ipv6Addr::LOCALHOST, p)));
     if let Some(p) = wanted {
         return if free(p) { Ok(p) } else { bail!("port {p} is in use, pass another one with --port") };
     }
@@ -170,6 +186,30 @@ fn free_port(wanted: Option<u16>) -> Result<u16> {
         ui::info(&format!("Port {METRO_PORT} is in use, using {port}"));
     }
     Ok(port)
+}
+
+/// Offers to let phones reach the server. Windows blocks a program for good when somebody closes the question about it, and
+/// then the app loads forever without a word in the terminal.
+fn open_firewall(node: &Path) -> Result<()> {
+    const RULES: &str = r"HKLM\SYSTEM\CurrentControlSet\Services\SharedAccess\Parameters\FirewallPolicy\FirewallRules";
+    // Fails when nothing is found.
+    let rules = proc::output(Command::new("reg").args(["query", RULES, "/d", "/f"]).arg(node)).unwrap_or_default();
+    if !blocks(&rules, &node.to_string_lossy()) {
+        return Ok(());
+    }
+    ui::warn(&format!("Windows Firewall blocks {}, so a phone cannot load the app", node.display()));
+    let command = "Get-NetFirewallApplicationFilter -Program $path | Get-NetFirewallRule | Where-Object { $_.Direction -eq 'Inbound' -and $_.Action -eq 'Block' } | Set-NetFirewallRule -Action Allow";
+    if ui::interactive() && ui::confirm("Allow it? Windows asks for permission", true)? && ui::step("Allow Node.js in Windows Firewall", |s| s.run_as_admin(command, node)).is_ok() {
+        return Ok(());
+    }
+    ui::info("To allow it later: Windows Security > Firewall & network protection > Allow an app through firewall");
+    Ok(())
+}
+
+/// Whether one of the firewall rules in the registry keeps others from connecting to the program.
+fn blocks(rules: &str, program: &str) -> bool {
+    let app = format!("|app={}|", program.to_lowercase());
+    rules.to_lowercase().lines().any(|l| [&*app, "|action=block|", "|active=true|", "|dir=in|", "|protocol=6|"].iter().all(|part| l.contains(part)))
 }
 
 /// Opens the files Expo is about to load, many at once. Windows scans a file for viruses when it is opened for the first time,
@@ -203,7 +243,8 @@ fn expo_start(project: &Project, port: u16) -> Result<Command> {
     }
     let expo = project.expo()?;
     let mut c = Command::new(expo.get_program());
-    c.current_dir(&project.root).env("EXPO_NO_TELEMETRY", "1");
+    // Without the second one, the QR code for Expo Go opens a web page that asks which app to use.
+    c.current_dir(&project.root).env("EXPO_NO_TELEMETRY", "1").env("EXPO_NO_REDIRECT_PAGE", "1");
     c.arg("--require").arg(hook).args(expo.get_args()).args(["start", "--port", &port.to_string()]);
     Ok(c)
 }
@@ -481,6 +522,31 @@ mod tests {
     }
 
     #[test]
+    fn reads_firewall_rules() {
+        let rule = |action: &str, active: &str, version: &str| format!(r"    TCP Query User{{1}}C:\x    REG_SZ    v2.10|Action={action}|Active={active}|Dir=In|Protocol=6|Profile=Public|App=C:\users\me\node\{version}\node.exe|Name=node.exe|");
+        let node = r"C:\Users\me\node\26.1.0\node.exe";
+        assert!(blocks(&[rule("Allow", "TRUE", "26.0.0"), rule("Block", "TRUE", "26.1.0")].join("\r\n"), node));
+        assert!(!blocks(&[rule("Block", "TRUE", "26.0.0"), rule("Allow", "TRUE", "26.1.0"), rule("Block", "FALSE", "26.1.0")].join("\r\n"), node));
+    }
+
+    #[test]
+    fn finds_what_expo_go_lacks() {
+        let root = std::env::temp_dir().join(format!("foam-go-{}", std::process::id()));
+        for native in ["expo", "react-native-svg", "react-native-mmkv"] {
+            std::fs::create_dir_all(root.join("node_modules").join(native).join("android")).unwrap();
+        }
+        std::fs::create_dir_all(root.join("node_modules/dayjs")).unwrap();
+        for name in ["expo", "react-native-svg", "react-native-mmkv", "dayjs"] {
+            std::fs::write(root.join("node_modules").join(name).join("package.json"), "{}").unwrap();
+        }
+        std::fs::write(root.join("node_modules/expo/bundledNativeModules.json"), r#"{"react-native-svg":"1.0.0"}"#).unwrap();
+        let missing = |deps: serde_json::Value| missing_in_expo_go(&Project { root: root.clone(), pkg: serde_json::json!({ "dependencies": deps }), pm: crate::project::Pm::Npm });
+        assert_eq!(missing(serde_json::json!({ "expo": "1", "react-native-svg": "1", "dayjs": "1" })), None);
+        assert_eq!(missing(serde_json::json!({ "expo": "1", "dayjs": "1", "react-native-mmkv": "1" })).as_deref(), Some("react-native-mmkv"));
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn reads_adb_and_aapt_output() {
         let list = "List of devices attached\nR5CT\tunauthorized\nemulator-5554\tdevice\n";
         assert_eq!(not_ready(list), [("R5CT".to_string(), "unauthorized".to_string())]);
@@ -512,7 +578,7 @@ mod tests {
 
     #[test]
     fn a_used_port_is_skipped() {
-        let held = TcpListener::bind((Ipv4Addr::UNSPECIFIED, 0)).unwrap();
+        let held = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
         assert!(free_port(Some(held.local_addr().unwrap().port())).is_err());
     }
 }

@@ -1,5 +1,6 @@
 //! Prompts, progress and messages. Everything draws inline, so scrollback survives.
 //! Without a terminal (CI, pipes) prompts take their defaults and progress becomes plain lines.
+use crate::proc;
 use crate::project::foam_home;
 use anyhow::{Context, Result, bail};
 use ratatui::crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
@@ -12,7 +13,7 @@ use ratatui::{Frame, Terminal, TerminalOptions, Viewport};
 use std::collections::VecDeque;
 use std::fs::File;
 use std::io::{BufRead, BufReader, IsTerminal, Read, Write, stderr, stdout};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::{LazyLock, Mutex, MutexGuard, OnceLock, mpsc};
 use std::time::{Duration, Instant};
@@ -789,6 +790,20 @@ impl Step {
     /// Runs a program and streams its output into the step. Fails on a non-zero exit code.
     pub fn run(&self, c: &mut Command) -> Result<()> {
         self.run_each(c, |_| {})
+    }
+
+    /// Runs a PowerShell command as administrator, after Windows has asked the user. `$path` in the command is the given path.
+    pub fn run_as_admin(&self, command: &str, path: &Path) -> Result<()> {
+        // The path goes in escaped and encoded, so that no folder name can end the string and run as administrator.
+        const SCRIPT: &str = r"
+$ErrorActionPreference = 'Stop'
+$path = [Management.Automation.Language.CodeGeneration]::EscapeSingleQuotedStringContent($env:FOAM_PATH)
+$code = '$ErrorActionPreference = ''Stop''; $path = ''' + $path + '''; ' + $env:FOAM_COMMAND
+$code = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($code))
+$p = Start-Process ($PSHOME + '\powershell.exe') -Verb RunAs -WindowStyle Hidden -Wait -PassThru -ArgumentList '-NoProfile', '-NonInteractive', '-EncodedCommand', $code
+if ($p.ExitCode -ne 0) { throw 'Windows did not accept the change' }";
+        self.status("confirm the prompt from Windows");
+        self.run(proc::cmd("powershell")?.args(["-NoProfile", "-NonInteractive", "-Command", SCRIPT]).env("FOAM_PATH", path).env("FOAM_COMMAND", command))
     }
 
     /// Like `run`, and also hands every line of output to `each`.

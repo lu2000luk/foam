@@ -53,6 +53,8 @@ The workflow installs the foam version that wrote it from npm. `foam upgrade --t
 
 ## Windows
 
+If the app loads forever on a phone, Windows Firewall blocks Node.js. Windows does that for good when its question about Node.js gets closed. `foam dev` notices and offers to allow it.
+
 Windows Defender scans every file when it is written and when it is first opened, which is most of the wait in a new project. `foam new` offers to exclude the project's folder. To undo that, remove it in Windows Security under Virus & threat protection > Manage settings > Exclusions.
 
 Keep projects in a short folder such as `C:\dev\app`. Native builds create very long paths, and `subst` drives do not help.

@@ -10,7 +10,7 @@ You need [Node.js](https://nodejs.org) and {{pm}}. Android also needs [Android S
 # Install the packages, foam is one of them
 {{pm}} install
 
-# Run the app on a connected Android device, or in the browser
+# Run the app in Expo Go on a phone, or in the browser
 {{foam}} dev
 ```
 
@@ -22,6 +22,7 @@ The screens are the files in `src/app`.
 | --- | --- |
 | `{{foam}} add <library>` | Install a library and set it up |
 | `{{foam}} dev --web` | Run the app in the browser |
+| `{{foam}} dev --build` | Run a debug build of the app instead of Expo Go |
 | `{{foam}} build apk` | Build a file to install on a phone |
 | `{{foam}} build aab` | Build a file for the Play Store |
 | `{{foam}} doctor` | Find setup problems |

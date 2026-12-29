@@ -1,7 +1,7 @@
 use crate::cmd::{add, ci, upgrade};
 use crate::project::{CHOSEN, FOAM, Pm, Project, read_json, write_json};
 use crate::proc;
-use crate::ui::{self, Item, Step};
+use crate::ui::{self, Item};
 use anyhow::{Context, Result, bail};
 use serde_json::json;
 use std::path::{Path, PathBuf};
@@ -100,7 +100,7 @@ pub fn run(args: Args) -> Result<()> {
 
     std::fs::create_dir_all(&dir).with_context(|| format!("could not create {}", dir.display()))?;
     // Before anything is in the folder, so that the install profits too.
-    if exclude && ui::step("Exclude the folder from Windows Defender", |s| exclude_from_defender(&dir, s)).is_err() {
+    if exclude && ui::step("Exclude the folder from Windows Defender", |s| s.run_as_admin("Add-MpPreference -ExclusionPath $path", &dir)).is_err() {
         ui::warn("Windows Defender still scans the folder. Everything works, only slower");
     }
     // Starting the repository first keeps create-expo from committing its template before foam's changes are in.
@@ -136,27 +136,13 @@ pub fn run(args: Args) -> Result<()> {
     ui::ok(&format!("{name} is ready"));
     let folder = if folder.contains(' ') { format!("\"{folder}\"") } else { folder };
     let cd = format!("cd {folder}");
-    let steps = [(cd.as_str(), ""), ("foam dev", "on a connected Android device, or in the browser"), ("foam build apk", "a file to install on a phone")];
+    let steps = [(cd.as_str(), ""), ("foam dev", "in Expo Go on a phone, or in the browser"), ("foam build apk", "a file to install on a phone")];
     ui::commands("Next steps", &steps[usize::from(dir == std::env::current_dir()?)..]);
     let sdk = args.sdk.map(|v| format!("--sdk {v} ")).unwrap_or_default();
     let defender = if exclude { "--defender-exclusion " } else { "" };
     let add = if libraries.is_empty() { "none".into() } else { libraries.join(",") };
     ui::again(&format!("foam new {folder} {sdk}--package {package} --pm {} --add {add} --ci={with_ci} {defender}--yes", pm.name()));
     Ok(())
-}
-
-/// Runs one PowerShell command as administrator, after Windows has asked the user.
-fn exclude_from_defender(dir: &Path, step: &Step) -> Result<()> {
-    // The path goes in escaped and encoded, so that no folder name can end the string and run as administrator.
-    const SCRIPT: &str = r"
-$ErrorActionPreference = 'Stop'
-$path = [Management.Automation.Language.CodeGeneration]::EscapeSingleQuotedStringContent($env:FOAM_DIR)
-$code = 'Add-MpPreference -ErrorAction Stop -ExclusionPath ''' + $path + ''''
-$code = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($code))
-$p = Start-Process ($PSHOME + '\powershell.exe') -Verb RunAs -WindowStyle Hidden -Wait -PassThru -ArgumentList '-NoProfile', '-NonInteractive', '-EncodedCommand', $code
-if ($p.ExitCode -ne 0) { throw 'Defender did not accept the folder' }";
-    step.status("confirm the prompt from Windows");
-    step.run(proc::cmd("powershell")?.args(["-NoProfile", "-NonInteractive", "-Command", SCRIPT]).env("FOAM_DIR", dir))
 }
 
 /// Expo's template for an SDK with foam's changes, installed.

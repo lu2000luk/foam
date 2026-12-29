@@ -113,28 +113,31 @@ foam add nativewind mmkv dayjs @scope/pkg@1.2.3 --yes
 | `firebase` | React Native Firebase. Android does not build without the user's `google-services.json` |
 | `purchases` | RevenueCat in-app purchases. Needs an API key |
 
-Choose one of `nativewind`, `uniwind` and `unistyles`, foam refuses to mix them. When a library contains native code, foam says so: the next `foam dev` or `foam build` then rebuilds the native app.
+Choose one of `nativewind`, `uniwind` and `unistyles`, foam refuses to mix them. When a library contains native code, foam says so: the next `foam build` then rebuilds the native app. So does `foam dev` when Expo Go lacks the library, such as MMKV, Unistyles, Vision Camera or Firebase.
 
 ## foam dev
 
-Starts the dev server and opens the app. With a connected Android device it builds and installs a debug build first. That takes minutes the first time and seconds when nothing native changed.
+Starts the dev server and opens the app in Expo Go, on a connected Android device or through a QR code. When a library has native code that Expo Go lacks, or with `--build`, it builds and installs a debug build of the app instead. That takes minutes the first time and seconds when nothing native changed.
 
 ```sh
 foam dev --web --yes       # browser
-foam dev --yes             # the first connected device, else the browser
-foam dev --server --go --yes  # only the server, with a QR code for the Expo Go app
+foam dev --yes             # Expo Go on the first connected device, else a QR code
+foam dev --server --yes    # only the server and its QR code
 ```
 
 | Option | What it does |
 |---|---|
 | `--web` | Open the app in the browser |
 | `--device <SERIAL>` | Use this device, with its serial from `adb devices` |
-| `--go` | Use Expo Go instead of a debug build. Libraries with other native code do not work there |
-| `--server` | Only start the server. Its QR code opens a debug build of the app that is already on the phone, not Expo Go. For Expo Go add `--go` |
+| `--build` | Use a debug build of the app instead of Expo Go |
+| `--go` | Use Expo Go even when foam finds a library that it lacks. Screens that use the library crash there |
+| `--server` | Only start the server and show its QR code. With `--build` that code opens a debug build that is already on the phone |
 | `--port <PORT>` | Port of the server. Default: the first free one from 8081 |
 | `--clear` | Empty the Metro cache first. All projects share it, in `~/.foam/metro` |
 
 It runs until it is stopped, so start it in the background. It is ready when it prints `✓ Bundle ready in ...`. A line with `✗` before that means the code does not bundle, with the reason above it. The web app is at `http://localhost:8081`, or at the port foam prints. foam does not start emulators, so start one first if the user wants one.
+
+If foam warns that Windows Firewall blocks Node.js, phones cannot load the app over Wi-Fi. Allowing it needs a person: ask the user to run `foam dev` in a terminal and confirm the prompt.
 
 To stop it, end the foam process. On Windows end everything it started as well: `taskkill /T /F /PID <pid>`.
 
