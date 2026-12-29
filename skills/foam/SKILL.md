@@ -31,7 +31,7 @@ npx --yes @oxums/foam <command>     # or without installing
 
 The npm package is called `@oxums/foam`, the command is always `foam`. A project made with `foam new` has it as a dev dependency, so installing the project's packages is enough there. Start that copy with `npx @oxums/foam`, `bun foam`, `pnpm foam` or `yarn foam`, whichever fits the project. To build it from source with Rust: `cargo install --locked --git https://github.com/oxums/foam`.
 
-Needed: Node.js with npm, and Git. For Android builds also the Android SDK (Android Studio, or `ANDROID_HOME`) and a JDK from 17 to 21. foam finds a fitting JDK by itself, even when `JAVA_HOME` points to another one. `foam doctor` inside a project tells what is missing. The web needs neither.
+Runs on Linux and Windows (x64 and arm64) and on Macs with Apple silicon, not on Intel Macs. Needed: Node.js with npm, and Git. For Android builds also the Android SDK (Android Studio, or `ANDROID_HOME`) and a JDK from 17 to 21. foam finds a fitting JDK by itself, even when `JAVA_HOME` points to another one. `foam doctor` inside a project tells what is missing. The web needs neither.
 
 ## From request to commands
 

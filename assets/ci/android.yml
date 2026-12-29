@@ -37,10 +37,10 @@ env:
 
 jobs:
   build:
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-latest
     timeout-minutes: 90
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
 
@@ -82,13 +82,13 @@ jobs:
           echo "$RUNNER_TEMP/foam/node_modules/.bin" >> "$GITHUB_PATH"
 
 #if pnpm
-      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: pnpm/action-setup@v6
         with:
           {{pm_version}}
 
 #end
 #if bun
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+      - uses: oven-sh/setup-bun@v2
         with:
           {{pm_version}}
 
@@ -98,7 +98,7 @@ jobs:
         run: corepack enable
 
 #end
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+      - uses: actions/setup-node@v7
         with:
           {{node}}
 #if js_cache
@@ -113,7 +113,7 @@ jobs:
         working-directory: {{install_dir}}
         run: {{install}}
 
-      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+      - uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: 17
@@ -132,7 +132,7 @@ jobs:
       # Without an exact match the latest cache is used, and only what differs is compiled.
       - name: Restore the native cache
         id: cache
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        uses: actions/cache/restore@v6
         with:
           path: |
             ~/.foam/cache
@@ -198,7 +198,7 @@ jobs:
 
       - name: Save the native cache
         if: always() && steps.save.outputs.key
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        uses: actions/cache/save@v6
         with:
           path: |
             ~/.foam/cache
@@ -210,7 +210,7 @@ jobs:
 #end
 #if artifacts
 #if apk
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      - uses: actions/upload-artifact@v7
         with:
           path: ${{ runner.temp }}/out/*.apk
           archive: false
@@ -220,7 +220,7 @@ jobs:
 
 #end
 #if aab
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      - uses: actions/upload-artifact@v7
         with:
           path: ${{ runner.temp }}/out/*.aab
           archive: false
