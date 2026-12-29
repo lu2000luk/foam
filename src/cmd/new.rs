@@ -15,7 +15,7 @@ const README: &str = include_str!("../../assets/template/README.md");
 const AGENTS: &str = include_str!("../../assets/template/AGENTS.md");
 const SKILL: &str = include_str!("../../skills/foam/SKILL.md");
 
-const IGNORED: &[&str] = &["dist/", "/android", "/ios", "*.apk", "*.aab", "*.keystore", "!debug.keystore", ".yarn/install-state.gz"];
+const IGNORED: &[&str] = &["dist/", "/android", "/ios", "*.apk", "*.aab", "*.keystore", "!debug.keystore", "credentials.json", ".yarn/install-state.gz"];
 
 /// Words the Android build rejects in a package id, the same list Expo checks.
 const JAVA_WORDS: &[&str] = &[
@@ -306,7 +306,7 @@ mod tests {
     fn gitignore_gets_only_missing_lines() {
         let once = with_ignored("node_modules/\n/android\n");
         assert_eq!(once.matches("/android").count(), 1);
-        assert!(once.contains("*.apk"));
+        assert!(once.contains("*.apk") && once.contains("credentials.json"));
         assert_eq!(with_ignored(&once), once);
     }
 }

@@ -1,10 +1,6 @@
-<img src="assets/icon.svg" width="64" height="64" alt="">
-
 # foam
 
 Fast, predictable Expo projects for Android and web. One small Rust program on top of Expo: remove foam and you still have a normal Expo app.
-
-> Pre-release, expect rough edges.
 
 ```sh
 npm install --global @oxums/foam
@@ -65,5 +61,3 @@ A new app on SDK 58 or 59 passes the 260 character limit in almost any folder, b
 
 1. Raise `version` in `Cargo.toml`, run `cargo build` so that `Cargo.lock` follows, and commit both.
 2. Push a tag with the same version: `git tag v0.2.0 && git push origin v0.2.0`.
-
-[release.yml](.github/workflows/release.yml) then tests and builds foam for Linux, macOS and Windows on x64 and arm64, and publishes one npm package with all six programs. npm trusts that workflow directly, so there is no token to renew.
