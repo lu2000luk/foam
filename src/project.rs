@@ -77,6 +77,22 @@ impl Pm {
         }
     }
 
+    /// Runs a package without installing it, e.g. `bun x NAME`.
+    pub fn exec(self) -> Result<Command> {
+        // Yarn 1 cannot do that. npx is there with Node.js.
+        let yarn1 = || Ok::<_, anyhow::Error>(proc::output(proc::cmd("yarn")?.arg("--version"))?.starts_with("1."));
+        let (program, arg) = match self {
+            Pm::Bun => ("bun", "x"),
+            Pm::Pnpm => ("pnpm", "dlx"),
+            Pm::Yarn if !yarn1()? => ("yarn", "dlx"),
+            Pm::Npm | Pm::Yarn => ("npx", "--yes"),
+        };
+        let mut c = proc::cmd(program)?;
+        // Yarn 4 would run it from inside a zip file, where create-expo crashes.
+        c.arg(arg).env("YARN_NODE_LINKER", "node-modules");
+        Ok(c)
+    }
+
     /// Arguments for a CI install that fails when the lockfile is out of date.
     pub fn frozen_args(self) -> &'static [&'static str] {
         match self {

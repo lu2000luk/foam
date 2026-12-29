@@ -1,6 +1,6 @@
 //! `foam dev`: pick a target, start Expo on a cache that survives, and bundle before the app asks for it.
 use crate::android::{self, Device};
-use crate::project::Project;
+use crate::project::{Project, foam_home};
 use crate::ui::{self, Item, elapsed};
 use crate::{cmd, proc};
 use anyhow::{Context, Result, bail};
@@ -8,11 +8,16 @@ use std::io::{ErrorKind, Read, Write};
 use std::net::{Ipv4Addr, Ipv6Addr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::thread::{sleep, spawn};
+use std::sync::Mutex;
+use std::thread::{scope, sleep, spawn};
 use std::time::{Duration, Instant};
 
 const METRO_PORT: u16 = 8081;
 const EXPO_GO: &str = "host.exp.exponent";
+
+/// Folders in node_modules that the server and the first bundles of a new project load, the server's first.
+/// Collected on SDK 58 from `require.cache` and the module names in an Android and a web bundle. An outdated line only costs speed.
+const LOADED: &str = include_str!("../../assets/loaded.txt");
 
 #[derive(clap::Args, Default)]
 pub struct Args {
@@ -25,7 +30,7 @@ pub struct Args {
     /// Device or emulator to use, by its serial in `adb devices`
     #[arg(long, value_name = "SERIAL", conflicts_with = "server")]
     device: Option<String>,
-    /// Only start the server and show its QR code
+    /// Only start the server and show the QR code for a debug build, or with --go for Expo Go
     #[arg(long)]
     server: bool,
     /// Port for the dev server (default: the first free one from 8081)
@@ -42,10 +47,13 @@ enum Target {
     Device(Device),
 }
 
-pub fn run(args: Args) -> Result<()> {
+pub fn run(mut args: Args) -> Result<()> {
     let project = Project::find()?;
     project.expo()?;
-    let target = pick(&project, &args)?;
+    if cfg!(windows) && let Some(expo) = project.node_module("expo") {
+        spawn(move || read_ahead(&expo.with_file_name("")));
+    }
+    let target = pick(&project, &mut args)?;
     let app = match &target {
         Target::Device(d) if !args.go => Some(App::read(cmd::build::dev_apk(&project, &d.abi)?)?),
         _ => None,
@@ -99,7 +107,7 @@ pub fn run(args: Args) -> Result<()> {
     Ok(())
 }
 
-fn pick(project: &Project, args: &Args) -> Result<Target> {
+fn pick(project: &Project, args: &mut Args) -> Result<Target> {
     if args.web {
         return Ok(Target::Web);
     }
@@ -125,9 +133,14 @@ fn pick(project: &Project, args: &Args) -> Result<Target> {
     match devices.len() {
         0 if args.go => Ok(Target::Server),
         0 => {
-            let items = [Item::new("web", "open the app in the browser"), Item::new("server", "show a QR code for a phone")];
+            let mut items = vec![Item::new("web", "open the app in the browser"), Item::new("Expo Go", "show a QR code for the Expo Go app")];
+            if project.has("expo-dev-client") {
+                items.push(Item::new("debug build", "show a QR code for a phone with `foam build apk debug`"));
+            }
             let default = usize::from(!project.has("react-native-web"));
-            Ok(if ui::select("No device is connected. What should foam start?", &items, default)? == 0 { Target::Web } else { Target::Server })
+            let chosen = ui::select("No device is connected. What should foam start?", &items, default)?;
+            args.go = chosen == 1;
+            Ok(if chosen == 0 { Target::Web } else { Target::Server })
         }
         1 => Ok(Target::Device(devices.remove(0))),
         _ => {
@@ -159,14 +172,35 @@ fn free_port(wanted: Option<u16>) -> Result<u16> {
     Ok(port)
 }
 
-/// `expo start`, with Metro's caches inside the project instead of the system temp folder.
+/// Opens the files Expo is about to load, many at once. Windows scans a file for viruses when it is opened for the first time,
+/// and Expo waits for those scans one by one, which takes longer than all its work.
+fn read_ahead(modules: &Path) {
+    let script = |p: &PathBuf| {
+        let name = p.to_string_lossy();
+        !name.ends_with(".d.ts") && [".js", ".mjs", ".cjs", ".json", ".ts", ".tsx", ".jsx", ".node"].iter().any(|e| name.ends_with(e))
+    };
+    let files = Mutex::new(LOADED.lines().filter_map(|l| std::fs::read_dir(modules.join(l)).ok()).flatten().flatten().map(|e| e.path()).filter(script));
+    let next = || files.lock().unwrap().next();
+    scope(|s| {
+        for _ in 0..32 {
+            s.spawn(|| while let Some(file) = next() { _ = std::fs::read(file) });
+        }
+    });
+}
+
+/// `expo start`, with Metro's caches in foam's folder instead of the system temp folder, which gets emptied.
+/// All projects share them, so a new one does not compile React Native again.
 fn expo_start(project: &Project, port: u16) -> Result<Command> {
-    let cache = project.root.join("node_modules/.cache/foam");
+    let cache = foam_home().join("metro");
     std::fs::create_dir_all(&cache).with_context(|| format!("could not create {}", cache.display()))?;
     clean(&cache);
     // Metro takes both of its cache folders from os.tmpdir(). Changing TEMP would do too, but the browser and adb inherit it.
+    const HOOK: &str = "require('node:os').tmpdir = () => __dirname;\nrequire('node:module').syncBuiltinESMExports();\n";
     let hook = cache.join("tmpdir.cjs");
-    std::fs::write(&hook, "require('node:os').tmpdir = () => __dirname;\nrequire('node:module').syncBuiltinESMExports();\n")?;
+    // Not while another project's server may be reading it.
+    if !std::fs::read_to_string(&hook).is_ok_and(|t| t == HOOK) {
+        std::fs::write(&hook, HOOK)?;
+    }
     let expo = project.expo()?;
     let mut c = Command::new(expo.get_program());
     c.current_dir(&project.root).env("EXPO_NO_TELEMETRY", "1");
@@ -174,11 +208,17 @@ fn expo_start(project: &Project, port: u16) -> Result<Command> {
     Ok(c)
 }
 
-/// Expo writes some MB of source maps per web session and leaves them behind. Unlike the temp folder, nothing else empties this one.
+/// Deletes what is too old. Unlike the temp folder, nothing else empties this one.
+/// shortcut: Metro does not note when it uses an entry, so ones in use go too and are made again. Track the use when that is noticed.
 fn clean(cache: &Path) {
-    let old = |e: &std::fs::DirEntry| e.metadata().and_then(|m| m.modified()).is_ok_and(|t| t.elapsed().is_ok_and(|age| age > Duration::from_secs(24 * 3600)));
     for e in std::fs::read_dir(cache).into_iter().flatten().flatten() {
-        if e.file_name().to_string_lossy().starts_with("require-utils-") && old(&e) {
+        if e.file_type().is_ok_and(|t| t.is_dir()) {
+            clean(&e.path());
+            continue;
+        }
+        // Expo writes some MB of source maps per web session and leaves them behind.
+        let days = if e.file_name().to_string_lossy().starts_with("require-utils-") { 1 } else { 30 };
+        if e.metadata().and_then(|m| m.modified()).is_ok_and(|t| t.elapsed().is_ok_and(|age| age > Duration::from_secs(days * 24 * 3600))) {
             _ = std::fs::remove_file(e.path());
         }
     }
@@ -450,9 +490,9 @@ mod tests {
     }
 
     #[test]
-    fn cleans_only_old_source_maps() {
+    fn cleans_only_old_files() {
         let dir = std::env::temp_dir().join(format!("foam-dev-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::create_dir_all(dir.join("metro-cache")).unwrap();
         let put = |name: &str, days: u64| {
             let f = std::fs::File::create(dir.join(name)).unwrap();
             f.set_modified(std::time::SystemTime::now() - Duration::from_secs(days * 24 * 3600)).unwrap();
@@ -460,10 +500,13 @@ mod tests {
         put("require-utils-1-render.js.bundle.map", 2);
         put("require-utils-2-render.js.bundle.map", 0);
         put("metro-file-map-x", 9);
+        put("metro-cache/old", 31);
+        put("metro-cache/new", 29);
         clean(&dir);
         let mut left: Vec<String> = std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
         left.sort();
-        assert_eq!(left, ["metro-file-map-x", "require-utils-2-render.js.bundle.map"]);
+        assert_eq!(left, ["metro-cache", "metro-file-map-x", "require-utils-2-render.js.bundle.map"]);
+        assert!(dir.join("metro-cache/new").is_file() && !dir.join("metro-cache/old").exists());
         std::fs::remove_dir_all(dir).unwrap();
     }
 

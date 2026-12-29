@@ -1,6 +1,7 @@
 use crate::cmd::{add, ci, upgrade};
 use crate::project::{CHOSEN, FOAM, Pm, Project, read_json, write_json};
-use crate::{proc, ui};
+use crate::proc;
+use crate::ui::{self, Item, Step};
 use anyhow::{Context, Result, bail};
 use serde_json::json;
 use std::path::{Path, PathBuf};
@@ -41,11 +42,14 @@ pub struct Args {
     /// Generate a GitHub Actions workflow (--ci=false to skip the question)
     #[arg(long, value_name = "BOOL", num_args = 0..=1, require_equals = true, default_missing_value = "true")]
     ci: Option<bool>,
+    /// Windows: keep Defender from scanning the project's folder, which asks for administrator rights
+    #[arg(long, value_name = "BOOL", num_args = 0..=1, require_equals = true, default_missing_value = "true")]
+    defender_exclusion: Option<bool>,
 }
 
 pub fn run(args: Args) -> Result<()> {
     ui::title("New app for Android and web");
-    let (folder, package, pm, libraries, with_ci) = ui::questions(|| {
+    let (folder, package, pm, libraries, with_ci, exclude) = ui::questions(|| {
         let folder = match &args.name {
             Some(n) => n.clone(),
             None => ui::text("Project name?", "my-app", |s| target(s).map(drop))?,
@@ -66,7 +70,7 @@ pub fn run(args: Args) -> Result<()> {
             Some(p) if installed.contains(p) => *p,
             Some(p) => bail!("{} is not installed. Available here: {}", p.name(), installed.iter().map(|i| i.name()).collect::<Vec<_>>().join(", ")),
             None if installed.is_empty() => bail!("no package manager found. Install Node.js (https://nodejs.org), which includes npm"),
-            None => installed[ui::select("Package manager?", &installed.iter().map(|p| ui::Item::new(p.name(), "")).collect::<Vec<_>>(), 0)?],
+            None => installed[ui::select("Package manager?", &installed.iter().map(|p| Item::new(p.name(), "")).collect::<Vec<_>>(), 0)?],
         };
 
         let libraries = match &args.add {
@@ -80,13 +84,25 @@ pub fn run(args: Args) -> Result<()> {
             Some(b) => b,
             None => ui::confirm("Set up CI on GitHub Actions?", false)?,
         };
-        Ok((folder, package, pm, libraries, with_ci))
+        let exclude = match args.defender_exclusion {
+            _ if !cfg!(windows) => false,
+            Some(b) => b,
+            None => {
+                let items = [Item::new("No", "Defender scans every file"), Item::new("Yes", "faster installs and builds, Windows asks for permission")];
+                ui::select("Exclude the project's folder from Windows Defender?", &items, 0)? == 1
+            }
+        };
+        Ok((folder, package, pm, libraries, with_ci, exclude))
     })?;
     let (dir, name) = target(&folder)?;
 
     let release = ui::step("Look up the Expo SDK", |_| upgrade::release(args.sdk))?;
 
     std::fs::create_dir_all(&dir).with_context(|| format!("could not create {}", dir.display()))?;
+    // Before anything is in the folder, so that the install profits too.
+    if exclude && ui::step("Exclude the folder from Windows Defender", |s| exclude_from_defender(&dir, s)).is_err() {
+        ui::warn("Windows Defender still scans the folder. Everything works, only slower");
+    }
     // Starting the repository first keeps create-expo from committing its template before foam's changes are in.
     let own_repo = git(&dir, &["rev-parse", "--is-inside-work-tree"]).is_err() && git(&dir, &["init"]).is_ok();
     let project = create(&dir, &package, pm, &release).with_context(|| format!("the project in {} is incomplete. Clear that folder and run `foam new` again", dir.display()))?;
@@ -123,17 +139,31 @@ pub fn run(args: Args) -> Result<()> {
     let steps = [(cd.as_str(), ""), ("foam dev", "on a connected Android device, or in the browser"), ("foam build apk", "a file to install on a phone")];
     ui::commands("Next steps", &steps[usize::from(dir == std::env::current_dir()?)..]);
     let sdk = args.sdk.map(|v| format!("--sdk {v} ")).unwrap_or_default();
+    let defender = if exclude { "--defender-exclusion " } else { "" };
     let add = if libraries.is_empty() { "none".into() } else { libraries.join(",") };
-    ui::again(&format!("foam new {folder} {sdk}--package {package} --pm {} --add {add} --ci={with_ci} --yes", pm.name()));
+    ui::again(&format!("foam new {folder} {sdk}--package {package} --pm {} --add {add} --ci={with_ci} {defender}--yes", pm.name()));
     Ok(())
+}
+
+/// Runs one PowerShell command as administrator, after Windows has asked the user.
+fn exclude_from_defender(dir: &Path, step: &Step) -> Result<()> {
+    // The path goes in escaped and encoded, so that no folder name can end the string and run as administrator.
+    const SCRIPT: &str = r"
+$ErrorActionPreference = 'Stop'
+$path = [Management.Automation.Language.CodeGeneration]::EscapeSingleQuotedStringContent($env:FOAM_DIR)
+$code = 'Add-MpPreference -ErrorAction Stop -ExclusionPath ''' + $path + ''''
+$code = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($code))
+$p = Start-Process ($PSHOME + '\powershell.exe') -Verb RunAs -WindowStyle Hidden -Wait -PassThru -ArgumentList '-NoProfile', '-NonInteractive', '-EncodedCommand', $code
+if ($p.ExitCode -ne 0) { throw 'Defender did not accept the folder' }";
+    step.status("confirm the prompt from Windows");
+    step.run(proc::cmd("powershell")?.args(["-NoProfile", "-NonInteractive", "-Command", SCRIPT]).env("FOAM_DIR", dir))
 }
 
 /// Expo's template for an SDK with foam's changes, installed.
 fn create(dir: &Path, package: &str, pm: Pm, (sdk, tag): &(u32, String)) -> Result<Project> {
     ui::step("Download Expo's template", |s| {
         s.status(format!("Expo SDK {sdk}"));
-        // The template is the same for every package manager when nothing is installed, so npx is enough.
-        s.run(proc::cmd("npx")?.args(["--yes", "create-expo@latest", ".", "--yes", "--no-install", "--template"]).arg(format!("default@{tag}")).current_dir(dir))
+        s.run(pm.exec()?.args(["create-expo@latest", ".", "--yes", "--no-install", "--template"]).arg(format!("default@{tag}")).current_dir(dir))
     })?;
     customize(dir, package, pm, *sdk)?;
     // Metro and Android builds need real packages directly in node_modules. Each manager reads that setting from its own file only.

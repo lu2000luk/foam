@@ -1,7 +1,7 @@
 use crate::cmd::new::{MANAGED, git};
 use crate::cmd::{add, ci, doctor};
 use crate::project::{Pm, Project, read_json, write_json};
-use crate::{proc, ui};
+use crate::{npm, ui};
 use anyhow::{Context, Result, bail};
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -228,8 +228,7 @@ fn generated_workflow(project: &Project) -> bool {
 
 /// The Expo SDK asked for, else the newest stable one, and the npm tag of its packages.
 pub fn release(sdk: Option<u32>) -> Result<(u32, String)> {
-    let tags = proc::output(proc::cmd("npm")?.args(["view", "expo", "dist-tags", "--json"])).context("could not look up the Expo SDKs, check your connection")?;
-    pick_release(&serde_json::from_str(&tags).context("npm returned unexpected versions for `expo`")?, sdk)
+    pick_release(&npm::tags("expo")?, sdk)
 }
 
 fn pick_release(tags: &Value, sdk: Option<u32>) -> Result<(u32, String)> {
@@ -247,15 +246,10 @@ fn pick_release(tags: &Value, sdk: Option<u32>) -> Result<(u32, String)> {
     Ok((sdk, tag))
 }
 
-/// Newest stable version of an npm package.
-pub fn latest(package: &str) -> Result<String> {
-    proc::output(proc::cmd("npm")?.args(["view", package, "version"])).with_context(|| format!("could not look up the newest {package}, check your connection"))
-}
-
 fn outdated(project: &Project, sdk: Option<u32>) -> Result<Outdated> {
     let current = project.sdk().context("could not read the version of `expo`, install your dependencies first")?;
     std::thread::scope(|scope| {
-        let tools: Vec<_> = MANAGED.iter().filter(|t| project.has(t)).map(|t| (*t, scope.spawn(move || latest(t)))).collect();
+        let tools: Vec<_> = MANAGED.iter().filter(|t| project.has(t)).map(|t| (*t, scope.spawn(move || npm::latest(t)))).collect();
         let (wanted_sdk, tag) = release(sdk)?;
         if sdk.is_some_and(|n| n < current) {
             bail!("this project is on SDK {current}, and foam cannot go back to SDK {wanted_sdk}");
@@ -431,10 +425,10 @@ Promise.all(names.map(async (name) => {
 }
 
 /// Sorts like semver: the three numbers, a release above its prereleases, then the parts of the prerelease, where text is above numbers.
-type Version = ([u64; 3], bool, Vec<(u64, String)>);
+pub type Version = ([u64; 3], bool, Vec<(u64, String)>);
 
 /// Reads `1.2.3-rc.1`, also with the sign of a range in front.
-fn version(text: &str) -> Option<Version> {
+pub fn version(text: &str) -> Option<Version> {
     let text = text.trim_start_matches(['^', '~', '=', 'v']).split('+').next()?;
     let (numbers, pre) = text.split_once('-').unwrap_or((text, ""));
     let mut n = numbers.split('.').map(|n| n.parse().ok());
@@ -450,7 +444,7 @@ fn compatible(a: &Version, b: &Version) -> bool {
 }
 
 /// Whether an installed version is what Expo asks for with `1.2.3`, `~1.2.3` or `^1.2.3`.
-fn fits(installed: &str, range: &str) -> bool {
+pub fn fits(installed: &str, range: &str) -> bool {
     let (Some(have), Some(want)) = (version(installed), version(range)) else { return true };
     match range.chars().next() {
         Some('^') => compatible(&want, &have) && have >= want,
@@ -501,7 +495,7 @@ fn parse_mismatched(json: &str) -> Option<Vec<Value>> {
 fn expo_doctor(project: &Project) -> Result<()> {
     let (passed, report) = ui::step("Run expo-doctor", |s| {
         let mut report = vec![];
-        let run = s.run_each(proc::cmd("npx")?.args(["--yes", "expo-doctor@latest"]).current_dir(&project.root), |l| report.push(l.to_string()));
+        let run = s.run_each(project.pm.exec()?.arg("expo-doctor@latest").current_dir(&project.root), |l| report.push(l.to_string()));
         Ok((run.is_ok(), report))
     })?;
     if passed {

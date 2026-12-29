@@ -1,7 +1,7 @@
 //! `foam add`: installs libraries through the project's Expo CLI and finishes their setup.
-use crate::proc;
 use crate::project::{Pm, Project, read_json, write_json};
 use crate::ui::{self, Item, Step};
+use crate::{npm, proc};
 use anyhow::{Context, Result, bail};
 use edit::Metro;
 use serde_json::{Value, json};
@@ -416,8 +416,12 @@ fn missing_peers(project: &Project, meta: &Value) -> Vec<String> {
 
 /// Package metadata for the newest version that matches the query.
 fn lookup(project: &Project, query: &str) -> Result<Value> {
+    let (name, version) = split(query);
+    if let Ok(Some(meta)) = npm::manifest(name, version.unwrap_or("latest")) {
+        return Ok(meta);
+    }
+    // npm knows private registries and every kind of range, and explains what is wrong with the rest.
     let out = proc::cmd("npm").or_else(|_| project.pm_cmd())?.args(["view", query, "name", "version", "peerDependencies", "peerDependenciesMeta", "--json"]).current_dir(&project.root).output()?;
-    let name = split(query).0;
     let meta: Value = serde_json::from_slice(&out.stdout).unwrap_or_default();
     match &meta {
         Value::Object(o) if o.contains_key("error") => match meta["error"]["code"].as_str() {

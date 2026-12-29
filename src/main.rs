@@ -1,5 +1,6 @@
 mod android;
 mod cmd;
+mod npm;
 mod proc;
 mod project;
 mod ui;

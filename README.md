@@ -53,6 +53,8 @@ The workflow installs the foam version that wrote it from npm. `foam upgrade --t
 
 ## Windows
 
+Windows Defender scans every file when it is written and when it is first opened, which is most of the wait in a new project. `foam new` offers to exclude the project's folder. To undo that, remove it in Windows Security under Virus & threat protection > Manage settings > Exclusions.
+
 Keep projects in a short folder such as `C:\dev\app`. Native builds create very long paths, and `subst` drives do not help.
 
 A new app on SDK 58 or 59 passes the 260 character limit in almost any folder, because Expo stops CMake from shortening file names. `foam dev` and `foam build` turn the shortening back on. For Android Studio or `expo run:android`, put `expo.android.cmakeObjectPathMax=0` in `%USERPROFILE%\.gradle\gradle.properties`.

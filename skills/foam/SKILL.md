@@ -72,6 +72,7 @@ foam new my-app --package com.company.myapp --add nativewind,skia --ci=false --y
 | `--add <NAMES>` | Libraries, separated by commas, or `none`. The same names as `foam add` | none |
 | `--ci[=true\|false]` | Also write the GitHub workflow, with the defaults of `foam ci`. For other answers use `--ci=false` here and run `foam ci` with options afterwards | false |
 | `--sdk <N>` | Expo SDK to use, for example `59` while that is a beta | newest stable |
+| `--defender-exclusion[=true\|false]` | Windows only: Defender no longer scans the project's folder, which makes installs, builds and first starts faster. Windows shows a prompt that a person has to confirm, and downloaded packages in there are not checked either, so pass it only when the user asked for it | false |
 
 Screens are files in `src/app`. The scripts are `android`, `web`, `web:export`, `typecheck`, `lint` and `format`. Run `typecheck` and `lint` after changing code. Never run `expo lint`, it installs ESLint.
 
@@ -121,7 +122,7 @@ Starts the dev server and opens the app. With a connected Android device it buil
 ```sh
 foam dev --web --yes       # browser
 foam dev --yes             # the first connected device, else the browser
-foam dev --server --yes    # only the server
+foam dev --server --go --yes  # only the server, with a QR code for the Expo Go app
 ```
 
 | Option | What it does |
@@ -129,9 +130,9 @@ foam dev --server --yes    # only the server
 | `--web` | Open the app in the browser |
 | `--device <SERIAL>` | Use this device, with its serial from `adb devices` |
 | `--go` | Use Expo Go instead of a debug build. Libraries with other native code do not work there |
-| `--server` | Only start the server |
+| `--server` | Only start the server. Its QR code opens a debug build of the app that is already on the phone, not Expo Go. For Expo Go add `--go` |
 | `--port <PORT>` | Port of the server. Default: the first free one from 8081 |
-| `--clear` | Empty the Metro cache first |
+| `--clear` | Empty the Metro cache first. All projects share it, in `~/.foam/metro` |
 
 It runs until it is stopped, so start it in the background. It is ready when it prints `✓ Bundle ready in ...`. A line with `✗` before that means the code does not bundle, with the reason above it. The web app is at `http://localhost:8081`, or at the port foam prints. foam does not start emulators, so start one first if the user wants one.
 
